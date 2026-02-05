@@ -1,0 +1,56 @@
+{
+  "name": "clawdbot-zalouser",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Clawdbot Zalo Personal Account plugin powered by zca-js — no paid CLI license required",
+  "author": "intelliddd <qweehd@naver.com> (https://github.com/intelli-ddd)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/intelli-ddd/clawdbot-zalouser"
+  },
+  "homepage": "https://github.com/intelli-ddd/clawdbot-zalouser#readme",
+  "bugs": {
+    "url": "https://github.com/intelli-ddd/clawdbot-zalouser/issues"
+  },
+  "keywords": [
+    "clawdbot",
+    "clawdbot-plugin",
+    "zalo",
+    "zca-js",
+    "chatbot",
+    "messaging",
+    "vietnam",
+    "ai-assistant"
+  ],
+  "clawdbot": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "channel": {
+      "id": "zalouser",
+      "label": "Zalo Personal",
+      "selectionLabel": "Zalo (Personal Account via zca-js)",
+      "docsPath": "/channels/zalouser",
+      "docsLabel": "zalouser",
+      "blurb": "Zalo personal account messaging via zca-js (free, no CLI license needed).",
+      "aliases": [
+        "zlu"
+      ],
+      "order": 85,
+      "quickstartAllowFrom": true
+    },
+    "install": {
+      "npmSpec": "clawdbot-zalouser",
+      "defaultChoice": "npm"
+    }
+  },
+  "dependencies": {
+    "clawdbot": "workspace:*",
+    "@sinclair/typebox": "0.34.47",
+    "zca-js": "^2.0.4"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
