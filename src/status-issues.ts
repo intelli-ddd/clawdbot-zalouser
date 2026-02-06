@@ -2,7 +2,7 @@
  * Status issue collection for zalouser plugin.
  */
 
-import type { ChannelAccountSnapshot, ChannelStatusIssue } from "clawdbot/plugin-sdk";
+import type { ChannelAccountSnapshot, ChannelStatusIssue } from "openclaw/plugin-sdk";
 
 type ZalouserAccountStatus = {
   accountId?: unknown;
@@ -48,7 +48,7 @@ export function collectZalouserStatusIssues(
         accountId,
         kind: "auth",
         message: "Not authenticated (no stored credentials).",
-        fix: "Run: clawdbot channels login --channel zalouser",
+        fix: "Run: openclaw channels login --channel zalouser",
       });
       continue;
     }

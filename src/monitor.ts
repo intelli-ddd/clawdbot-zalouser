@@ -2,8 +2,8 @@
  * Zalouser monitor – listens for incoming messages using zca-js listener.
  */
 
-import type { ClawdbotConfig, MarkdownTableMode, RuntimeEnv } from "clawdbot/plugin-sdk";
-import { mergeAllowlist, summarizeMapping } from "clawdbot/plugin-sdk";
+import type { OpenClawConfig, MarkdownTableMode, RuntimeEnv } from "openclaw/plugin-sdk";
+import { mergeAllowlist, summarizeMapping } from "openclaw/plugin-sdk";
 import { sendMessageZalouser } from "./send.js";
 import type {
   ResolvedZalouserAccount,
@@ -18,7 +18,7 @@ import type { Message, GroupMessage, UserMessage } from "zca-js";
 
 export type ZalouserMonitorOptions = {
   account: ResolvedZalouserAccount;
-  config: ClawdbotConfig;
+  config: OpenClawConfig;
   runtime: RuntimeEnv;
   abortSignal: AbortSignal;
   statusSink?: (patch: { lastInboundAt?: number; lastOutboundAt?: number }) => void;
@@ -135,7 +135,7 @@ function zcaJsMessageToZcaMessage(msg: Message): ZcaMessage | null {
 async function processMessage(
   message: ZcaMessage,
   account: ResolvedZalouserAccount,
-  config: ClawdbotConfig,
+  config: OpenClawConfig,
   core: ZalouserCoreRuntime,
   runtime: RuntimeEnv,
   statusSink?: (patch: { lastInboundAt?: number; lastOutboundAt?: number }) => void,
@@ -347,7 +347,7 @@ async function deliverZalouserReply(params: {
   isGroup: boolean;
   runtime: RuntimeEnv;
   core: ZalouserCoreRuntime;
-  config: ClawdbotConfig;
+  config: OpenClawConfig;
   accountId?: string;
   statusSink?: (patch: { lastInboundAt?: number; lastOutboundAt?: number }) => void;
   tableMode?: MarkdownTableMode;

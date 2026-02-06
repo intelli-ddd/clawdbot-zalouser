@@ -227,7 +227,7 @@ export const imageMetadataGetter: ImageMetadataGetter = async (
 /*  Media download helper                                              */
 /* ------------------------------------------------------------------ */
 
-const TEMP_DIR = path.join(os.tmpdir(), "clawdbot-zalouser-media");
+const TEMP_DIR = path.join(os.tmpdir(), "openclaw-zalouser-media");
 
 function extensionFromUrl(url: string): string {
   try {

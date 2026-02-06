@@ -1,6 +1,6 @@
-# clawdbot-zalouser
+# openclaw-zalouser
 
-> Clawdbot plugin for Zalo Personal Account messaging — powered by [zca-js](https://github.com/RFS-ADRENO/zca-js)
+> OpenClaw plugin for Zalo Personal Account messaging — powered by [zca-js](https://github.com/RFS-ADRENO/zca-js)
 
 🚀 **No paid CLI license required!** Uses the open-source `zca-js` library directly.
 
@@ -16,7 +16,7 @@
 ## Install
 
 ```bash
-clawdbot plugins install clawdbot-zalouser
+openclaw plugins install openclaw-zalouser
 ```
 
 ## Setup
@@ -24,7 +24,7 @@ clawdbot plugins install clawdbot-zalouser
 ### 1. Login with QR Code
 
 ```bash
-clawdbot channels login --channel zalouser
+openclaw channels login --channel zalouser
 ```
 
 Scan the QR code with your Zalo app. Credentials are stored securely on your device.
@@ -46,7 +46,7 @@ Scan the QR code with your Zalo app. Credentials are stored securely on your dev
 ### 3. Restart Gateway
 
 ```bash
-clawdbot gateway restart
+openclaw gateway restart
 ```
 
 ## Agent Tool
@@ -99,7 +99,7 @@ Use `--profile` to manage different accounts:
 
 ```bash
 # Login with a specific profile
-ZCA_PROFILE=work clawdbot channels login --channel zalouser
+ZCA_PROFILE=work openclaw channels login --channel zalouser
 ```
 
 ## How It Works
@@ -108,7 +108,7 @@ This plugin uses [zca-js](https://github.com/RFS-ADRENO/zca-js) (MIT licensed) t
 
 ```
 ┌──────────┐     ┌──────────────┐     ┌─────────┐
-│ Clawdbot │ ──► │ zca-js (API) │ ──► │  Zalo   │
+│ OpenClaw │ ──► │ zca-js (API) │ ──► │  Zalo   │
 │  Agent   │ ◄── │  (free/MIT)  │ ◄── │ Servers │
 └──────────┘     └──────────────┘     └─────────┘
 ```
@@ -124,7 +124,7 @@ This plugin uses [zca-js](https://github.com/RFS-ADRENO/zca-js) (MIT licensed) t
 
 - **Plugin Author**: [intelliddd](https://github.com/intelli-ddd)
 - **zca-js Library**: [RFS-ADRENO](https://github.com/RFS-ADRENO/zca-js)
-- **Clawdbot**: [clawdbot](https://github.com/clawdbot/clawdbot)
+- **OpenClaw**: [openclaw](https://github.com/openclaw/openclaw) (originally created for Clawdbot)
 
 ## License
 
