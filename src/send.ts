@@ -1,13 +1,4 @@
-/**
- * Message sending via zca-js API.
- */
-
-import {
-  ensureApi,
-  downloadMediaToFile,
-  cleanupTempFile,
-  ThreadType,
-} from "./zca.js";
+import { ensureApi, ThreadType, downloadMediaToFile, cleanupTempFile } from "./zca.js";
 
 export type ZalouserSendOptions = {
   profile?: string;
@@ -41,25 +32,16 @@ export async function sendMessageZalouser(
     });
   }
 
-  // Send text message
+  // Send text message via zca-js API
   try {
     const api = await ensureApi(profile);
     const type = options.isGroup ? ThreadType.Group : ThreadType.User;
-    const result = await api.sendMessage(
-      text.slice(0, 2000),
-      threadId.trim(),
-      type,
-    );
-    const msgId = result?.message?.msgId;
-    return {
-      ok: true,
-      messageId: msgId != null ? String(msgId) : undefined,
-    };
+    const msg = { body: text.slice(0, 2000) };
+    const result = await api.sendMessage(msg, threadId.trim(), type);
+    const msgId = (result as any)?.msgId ?? (result as any)?.messageId;
+    return { ok: true, messageId: msgId ? String(msgId) : undefined };
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -78,36 +60,42 @@ async function sendMediaZalouser(
     return { ok: false, error: "No media URL provided" };
   }
 
-  let tempFile: string | null = null;
+  let filePath: string | undefined;
   try {
     const api = await ensureApi(profile);
     const type = options.isGroup ? ThreadType.Group : ThreadType.User;
 
-    // Download media to temp file
-    tempFile = await downloadMediaToFile(mediaUrl.trim());
+    // Download media to local file for zca-js
+    filePath = await downloadMediaToFile(mediaUrl.trim());
 
-    // Send as message with attachment
-    const result = await api.sendMessage(
-      {
-        msg: options.caption?.slice(0, 2000) ?? "",
-        attachments: [tempFile],
-      },
-      threadId.trim(),
-      type,
-    );
-    const msgId =
-      result?.message?.msgId ?? result?.attachment?.[0]?.msgId;
-    return {
-      ok: true,
-      messageId: msgId != null ? String(msgId) : undefined,
+    // Determine media type from URL
+    const lowerUrl = mediaUrl.toLowerCase();
+    if (lowerUrl.match(/\.(mp4|mov|avi|webm)$/)) {
+      // Video
+      const result = await (api as any).sendVideo?.(
+        { body: options.caption ?? "", videoPath: filePath },
+        threadId.trim(),
+        type,
+      );
+      const msgId = (result as any)?.msgId ?? (result as any)?.messageId;
+      return { ok: true, messageId: msgId ? String(msgId) : undefined };
+    }
+
+    // Image (default for most media)
+    const msg = {
+      body: options.caption ?? "",
+      imagePath: filePath,
     };
+    const result = await (api as any).sendImage?.(msg, threadId.trim(), type)
+      ?? await api.sendMessage({ body: options.caption ?? "" }, threadId.trim(), type);
+    const msgId = (result as any)?.msgId ?? (result as any)?.messageId;
+    return { ok: true, messageId: msgId ? String(msgId) : undefined };
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   } finally {
-    if (tempFile) cleanupTempFile(tempFile);
+    if (filePath) {
+      cleanupTempFile(filePath);
+    }
   }
 }
 
@@ -116,7 +104,10 @@ export async function sendImageZalouser(
   imageUrl: string,
   options: ZalouserSendOptions = {},
 ): Promise<ZalouserSendResult> {
-  return sendMediaZalouser(threadId, imageUrl, options);
+  return sendMediaZalouser(threadId, imageUrl, {
+    ...options,
+    caption: options.caption,
+  });
 }
 
 export async function sendLinkZalouser(
@@ -126,22 +117,18 @@ export async function sendLinkZalouser(
 ): Promise<ZalouserSendResult> {
   const profile = options.profile || process.env.ZCA_PROFILE || "default";
 
+  if (!threadId?.trim()) {
+    return { ok: false, error: "No threadId provided" };
+  }
+
   try {
     const api = await ensureApi(profile);
     const type = options.isGroup ? ThreadType.Group : ThreadType.User;
-    const result = await api.sendLink(
-      { link: url.trim() },
-      threadId.trim(),
-      type,
-    );
-    return {
-      ok: true,
-      messageId: result?.msgId ? String(result.msgId) : undefined,
-    };
+    // Send link as text message
+    const result = await api.sendMessage({ body: url.trim() }, threadId.trim(), type);
+    const msgId = (result as any)?.msgId ?? (result as any)?.messageId;
+    return { ok: true, messageId: msgId ? String(msgId) : undefined };
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

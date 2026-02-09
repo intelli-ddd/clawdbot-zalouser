@@ -1,8 +1,3 @@
-/**
- * Onboarding flow for zalouser plugin.
- * Uses zca-js for QR-based login and account configuration.
- */
-
 import type {
   ChannelOnboardingAdapter,
   ChannelOnboardingDmPolicy,
@@ -16,21 +11,14 @@ import {
   promptAccountId,
   promptChannelAccessConfig,
 } from "openclaw/plugin-sdk";
-
+import type { ZcaFriend, ZcaGroup } from "./types.js";
 import {
   listZalouserAccountIds,
   resolveDefaultZalouserAccountId,
   resolveZalouserAccountSync,
   checkZcaAuthenticated,
 } from "./accounts.js";
-import {
-  loginQR,
-  logout as zcaLogout,
-  ensureApi,
-  ThreadType,
-} from "./zca.js";
-import { LoginQRCallbackEventType } from "zca-js";
-import type { ZcaFriend, ZcaGroup } from "./types.js";
+import { checkZcaInstalled, ensureApi, startQrLogin, waitQrLogin, logout } from "./zca.js";
 
 const channel = "zalouser" as const;
 
@@ -39,9 +27,7 @@ function setZalouserDmPolicy(
   dmPolicy: "pairing" | "allowlist" | "open" | "disabled",
 ): OpenClawConfig {
   const allowFrom =
-    dmPolicy === "open"
-      ? addWildcardAllowFrom(cfg.channels?.zalouser?.allowFrom)
-      : undefined;
+    dmPolicy === "open" ? addWildcardAllowFrom(cfg.channels?.zalouser?.allowFrom) : undefined;
   return {
     ...cfg,
     channels: {
@@ -60,41 +46,14 @@ async function noteZalouserHelp(prompter: WizardPrompter): Promise<void> {
     [
       "Zalo Personal Account login via QR code.",
       "",
-      "You'll scan a QR code with your Zalo app.",
+      "Prerequisites:",
+      "1) zca-js library (bundled)",
+      "2) You'll scan a QR code with your Zalo app",
       "",
       "Docs: https://docs.openclaw.ai/channels/zalouser",
     ].join("\n"),
     "Zalo Personal Setup",
   );
-}
-
-async function getFriendsList(profile: string): Promise<ZcaFriend[]> {
-  const api = await ensureApi(profile);
-  const users = await api.getAllFriends();
-  return (Array.isArray(users) ? users : []).map((u) => ({
-    userId: String(u.userId),
-    displayName: u.displayName ?? u.zaloName ?? "",
-    avatar: u.avatar ?? undefined,
-    zaloName: u.zaloName ?? undefined,
-  }));
-}
-
-async function getGroupsList(profile: string): Promise<ZcaGroup[]> {
-  const api = await ensureApi(profile);
-  const result = await api.getAllGroups();
-  const groupIds = Object.keys(result?.gridVerMap ?? {});
-  if (groupIds.length === 0) return [];
-
-  const info = await api.getGroupInfo(groupIds);
-  const groups: ZcaGroup[] = [];
-  for (const [gid, ginfo] of Object.entries(info?.gridInfoMap ?? {})) {
-    groups.push({
-      groupId: gid,
-      name: ginfo.name ?? "",
-      memberCount: ginfo.totalMember ?? ginfo.memberIds?.length,
-    });
-  }
-  return groups;
 }
 
 async function promptZalouserAllowFrom(params: {
@@ -113,28 +72,24 @@ async function promptZalouserAllowFrom(params: {
 
   const resolveUserId = async (input: string): Promise<string | null> => {
     const trimmed = input.trim();
-    if (!trimmed) return null;
-    if (/^\d+$/.test(trimmed)) return trimmed;
+    if (!trimmed) {
+      return null;
+    }
+    if (/^\d+$/.test(trimmed)) {
+      return trimmed;
+    }
     try {
-      const friends = await getFriendsList(resolved.profile);
-      const q = trimmed.toLowerCase();
-      const match = friends.find(
-        (f) =>
-          f.displayName?.toLowerCase() === q ||
-          f.zaloName?.toLowerCase() === q,
-      );
-      if (!match?.userId) return null;
-      if (friends.filter(
-        (f) =>
-          f.displayName?.toLowerCase() === q ||
-          f.zaloName?.toLowerCase() === q,
-      ).length > 1) {
-        await prompter.note(
-          `Multiple matches for "${trimmed}", using ${match.displayName ?? match.userId}.`,
-          "Zalo Personal allowlist",
-        );
-      }
-      return String(match.userId);
+      const api = await ensureApi(resolved.profile);
+      const rawFriends = await api.getAllFriends();
+      const friends = Array.isArray(rawFriends) ? rawFriends : [];
+      const match = friends.find((f: any) => {
+        const name = (f.displayName ?? f.name ?? f.zaloName ?? "").toLowerCase();
+        return name.includes(trimmed.toLowerCase());
+      });
+      if (!match) return null;
+      const userId = (match as any).userId ?? (match as any).id;
+      if (!userId) return null;
+      return String(userId);
     } catch {
       return null;
     }
@@ -152,7 +107,7 @@ async function promptZalouserAllowFrom(params: {
     const unresolved = parts.filter((_, idx) => !results[idx]);
     if (unresolved.length > 0) {
       await prompter.note(
-        `Could not resolve: ${unresolved.join(", ")}. Use numeric user ids or ensure you're logged in.`,
+        `Could not resolve: ${unresolved.join(", ")}. Use numeric user ids.`,
         "Zalo Personal allowlist",
       );
       continue;
@@ -185,9 +140,9 @@ async function promptZalouserAllowFrom(params: {
           ...cfg.channels?.zalouser,
           enabled: true,
           accounts: {
-            ...(cfg.channels?.zalouser?.accounts ?? {}),
+            ...cfg.channels?.zalouser?.accounts,
             [accountId]: {
-              ...(cfg.channels?.zalouser?.accounts?.[accountId] ?? {}),
+              ...cfg.channels?.zalouser?.accounts?.[accountId],
               enabled: cfg.channels?.zalouser?.accounts?.[accountId]?.enabled ?? true,
               dmPolicy: "allowlist",
               allowFrom: unique,
@@ -225,9 +180,9 @@ function setZalouserGroupPolicy(
         ...cfg.channels?.zalouser,
         enabled: true,
         accounts: {
-          ...(cfg.channels?.zalouser?.accounts ?? {}),
+          ...cfg.channels?.zalouser?.accounts,
           [accountId]: {
-            ...(cfg.channels?.zalouser?.accounts?.[accountId] ?? {}),
+            ...cfg.channels?.zalouser?.accounts?.[accountId],
             enabled: cfg.channels?.zalouser?.accounts?.[accountId]?.enabled ?? true,
             groupPolicy,
           },
@@ -264,9 +219,9 @@ function setZalouserGroupAllowlist(
         ...cfg.channels?.zalouser,
         enabled: true,
         accounts: {
-          ...(cfg.channels?.zalouser?.accounts ?? {}),
+          ...cfg.channels?.zalouser?.accounts,
           [accountId]: {
-            ...(cfg.channels?.zalouser?.accounts?.[accountId] ?? {}),
+            ...cfg.channels?.zalouser?.accounts?.[accountId],
             enabled: cfg.channels?.zalouser?.accounts?.[accountId]?.enabled ?? true,
             groups,
           },
@@ -282,11 +237,21 @@ async function resolveZalouserGroups(params: {
   entries: string[];
 }): Promise<Array<{ input: string; resolved: boolean; id?: string }>> {
   const account = resolveZalouserAccountSync({ cfg: params.cfg, accountId: params.accountId });
-  const groups = await getGroupsList(account.profile);
+  const api = await ensureApi(account.profile);
+  const rawGroups = await api.getAllGroups();
+  const groups: ZcaGroup[] = (Array.isArray(rawGroups) ? rawGroups : [])
+    .map((g: any) => ({
+      groupId: String(g.groupId ?? g.id ?? ""),
+      name: g.name ?? "",
+      memberCount: g.memberCount ?? undefined,
+    }))
+    .filter((group) => Boolean(group.groupId));
   const byName = new Map<string, ZcaGroup[]>();
   for (const group of groups) {
     const name = group.name?.trim().toLowerCase();
-    if (!name) continue;
+    if (!name) {
+      continue;
+    }
     const list = byName.get(name) ?? [];
     list.push(group);
     byName.set(name, list);
@@ -294,8 +259,12 @@ async function resolveZalouserGroups(params: {
 
   return params.entries.map((input) => {
     const trimmed = input.trim();
-    if (!trimmed) return { input, resolved: false };
-    if (/^\d+$/.test(trimmed)) return { input, resolved: true, id: trimmed };
+    if (!trimmed) {
+      return { input, resolved: false };
+    }
+    if (/^\d+$/.test(trimmed)) {
+      return { input, resolved: true, id: trimmed };
+    }
     const matches = byName.get(trimmed.toLowerCase()) ?? [];
     const match = matches[0];
     return match?.groupId
@@ -309,15 +278,15 @@ const dmPolicy: ChannelOnboardingDmPolicy = {
   channel,
   policyKey: "channels.zalouser.dmPolicy",
   allowFromKey: "channels.zalouser.allowFrom",
-  getCurrent: (cfg) => ((cfg as OpenClawConfig).channels?.zalouser?.dmPolicy ?? "pairing") as "pairing",
-  setPolicy: (cfg, policy) => setZalouserDmPolicy(cfg as OpenClawConfig, policy),
+  getCurrent: (cfg) => (cfg.channels?.zalouser?.dmPolicy ?? "pairing") as "pairing",
+  setPolicy: (cfg, policy) => setZalouserDmPolicy(cfg, policy),
   promptAllowFrom: async ({ cfg, prompter, accountId }) => {
     const id =
       accountId && normalizeAccountId(accountId)
-        ? normalizeAccountId(accountId) ?? DEFAULT_ACCOUNT_ID
-        : resolveDefaultZalouserAccountId(cfg as OpenClawConfig);
+        ? (normalizeAccountId(accountId) ?? DEFAULT_ACCOUNT_ID)
+        : resolveDefaultZalouserAccountId(cfg);
     return promptZalouserAllowFrom({
-      cfg: cfg as OpenClawConfig,
+      cfg: cfg,
       prompter,
       accountId: id,
     });
@@ -328,10 +297,10 @@ export const zalouserOnboardingAdapter: ChannelOnboardingAdapter = {
   channel,
   dmPolicy,
   getStatus: async ({ cfg }) => {
-    const ids = listZalouserAccountIds(cfg as OpenClawConfig);
+    const ids = listZalouserAccountIds(cfg);
     let configured = false;
     for (const accountId of ids) {
-      const account = resolveZalouserAccountSync({ cfg: cfg as OpenClawConfig, accountId });
+      const account = resolveZalouserAccountSync({ cfg: cfg, accountId });
       const isAuth = await checkZcaAuthenticated(account.profile);
       if (isAuth) {
         configured = true;
@@ -342,20 +311,31 @@ export const zalouserOnboardingAdapter: ChannelOnboardingAdapter = {
       channel,
       configured,
       statusLines: [`Zalo Personal: ${configured ? "logged in" : "needs QR login"}`],
-      selectionHint: configured ? "recommended · logged in" : "recommended · QR login",
+      selectionHint: configured ? "recommended \u00b7 logged in" : "recommended \u00b7 QR login",
       quickstartScore: configured ? 1 : 15,
     };
   },
-  configure: async ({ cfg, prompter, accountOverrides, shouldPromptAccountIds, forceAllowFrom }) => {
+  configure: async ({
+    cfg,
+    prompter,
+    accountOverrides,
+    shouldPromptAccountIds,
+    forceAllowFrom,
+  }) => {
+    // zca-js is always available (bundled)
+    const zcaInstalled = await checkZcaInstalled();
+    if (!zcaInstalled) {
+      await prompter.note("zca-js library not available.", "Missing Dependency");
+      return { cfg, accountId: DEFAULT_ACCOUNT_ID };
+    }
+
     const zalouserOverride = accountOverrides.zalouser?.trim();
-    const defaultAccountId = resolveDefaultZalouserAccountId(cfg as OpenClawConfig);
-    let accountId = zalouserOverride
-      ? normalizeAccountId(zalouserOverride)
-      : defaultAccountId;
+    const defaultAccountId = resolveDefaultZalouserAccountId(cfg);
+    let accountId = zalouserOverride ? normalizeAccountId(zalouserOverride) : defaultAccountId;
 
     if (shouldPromptAccountIds && !zalouserOverride) {
       accountId = await promptAccountId({
-        cfg: cfg as OpenClawConfig,
+        cfg: cfg,
         prompter,
         label: "Zalo Personal",
         currentId: accountId,
@@ -364,7 +344,7 @@ export const zalouserOnboardingAdapter: ChannelOnboardingAdapter = {
       });
     }
 
-    let next = cfg as OpenClawConfig;
+    let next = cfg;
     const account = resolveZalouserAccountSync({ cfg: next, accountId });
     const alreadyAuthenticated = await checkZcaAuthenticated(account.profile);
 
@@ -378,28 +358,23 @@ export const zalouserOnboardingAdapter: ChannelOnboardingAdapter = {
 
       if (wantsLogin) {
         await prompter.note(
-          "A QR code will be generated. Check your terminal or open the saved QR image file to scan with Zalo app.",
+          "A QR code will be generated.\nScan it with your Zalo app to login.",
           "QR Login",
         );
 
-        try {
-          // Use loginQR with a callback to show progress
-          await loginQR(account.profile, (event) => {
-            if (event.type === LoginQRCallbackEventType.QRCodeGenerated) {
-              // Save QR to file and try to open it
-              event.actions.saveToFile().catch(() => {});
-            }
-          });
+        // Use zca-js QR login flow
+        const qrResult = await startQrLogin(account.profile, 60000);
+        if (qrResult.qrDataUrl) {
+          await prompter.note("QR code generated. Scan it with Zalo app.", "QR Login");
+        } else {
+          await prompter.note(`QR login: ${qrResult.message}`, "QR Login");
+        }
 
-          const isNowAuth = await checkZcaAuthenticated(account.profile);
-          if (isNowAuth) {
-            await prompter.note("Login successful!", "Success");
-          }
-        } catch (err) {
-          await prompter.note(
-            `Login failed: ${err instanceof Error ? err.message : String(err)}`,
-            "Error",
-          );
+        const loginResult = await waitQrLogin(account.profile, 120000);
+        if (loginResult.connected) {
+          await prompter.note("Login successful!", "Success");
+        } else {
+          await prompter.note(`Login failed: ${loginResult.message}`, "Error");
         }
       }
     } else {
@@ -408,16 +383,12 @@ export const zalouserOnboardingAdapter: ChannelOnboardingAdapter = {
         initialValue: true,
       });
       if (!keepSession) {
-        zcaLogout(account.profile);
-        try {
-          await loginQR(account.profile, (event) => {
-            if (event.type === LoginQRCallbackEventType.QRCodeGenerated) {
-              event.actions.saveToFile().catch(() => {});
-            }
-          });
-        } catch {
-          // ignore login errors during re-login
+        logout(account.profile);
+        const qrResult = await startQrLogin(account.profile, 60000);
+        if (qrResult.qrDataUrl) {
+          await prompter.note("QR code generated. Scan it with Zalo app.", "QR Login");
         }
+        await waitQrLogin(account.profile, 120000);
       }
     }
 
@@ -443,9 +414,9 @@ export const zalouserOnboardingAdapter: ChannelOnboardingAdapter = {
             ...next.channels?.zalouser,
             enabled: true,
             accounts: {
-              ...(next.channels?.zalouser?.accounts ?? {}),
+              ...next.channels?.zalouser?.accounts,
               [accountId]: {
-                ...(next.channels?.zalouser?.accounts?.[accountId] ?? {}),
+                ...next.channels?.zalouser?.accounts?.[accountId],
                 enabled: true,
                 profile: account.profile,
               },
@@ -489,10 +460,7 @@ export const zalouserOnboardingAdapter: ChannelOnboardingAdapter = {
             const unresolved = resolved
               .filter((entry) => !entry.resolved)
               .map((entry) => entry.input);
-            keys = [
-              ...resolvedIds,
-              ...unresolved.map((entry) => entry.trim()).filter(Boolean),
-            ];
+            keys = [...resolvedIds, ...unresolved.map((entry) => entry.trim()).filter(Boolean)];
             if (resolvedIds.length > 0 || unresolved.length > 0) {
               await prompter.note(
                 [

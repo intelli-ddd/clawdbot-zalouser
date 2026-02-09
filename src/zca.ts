@@ -1,5 +1,5 @@
 /**
- * zca-js API manager – replaces the old zca-cli subprocess wrapper.
+ * zca-js API manager – uses zca-js library directly (NO zca-cli dependency).
  *
  * Manages per-profile Zalo API instances, credential persistence,
  * login/logout flows, and provides a simple image-metadata getter so
@@ -24,8 +24,8 @@ import {
 import { ThreadType } from "zca-js";
 
 // Re-export ThreadType for convenience
-export { ThreadType };
-export type { API, Credentials };
+export { ThreadType, LoginQRCallbackEventType };
+export type { API, Credentials, LoginQRCallbackEvent };
 
 /* ------------------------------------------------------------------ */
 /*  Credential storage                                                 */
@@ -90,48 +90,23 @@ function readUint16LE(buf: Buffer, offset: number): number {
   return buf.readUInt16LE(offset);
 }
 
-function parsePngDimensions(
-  buf: Buffer,
-): { width: number; height: number } | null {
-  // PNG magic: 89 50 4E 47 0D 0A 1A 0A
+function parsePngDimensions(buf: Buffer): { width: number; height: number } | null {
   if (buf.length < 24) return null;
-  if (
-    buf[0] !== 0x89 ||
-    buf[1] !== 0x50 ||
-    buf[2] !== 0x4e ||
-    buf[3] !== 0x47
-  )
-    return null;
-  return {
-    width: readUint32BE(buf, 16),
-    height: readUint32BE(buf, 20),
-  };
+  if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return null;
+  return { width: readUint32BE(buf, 16), height: readUint32BE(buf, 20) };
 }
 
-function parseJpegDimensions(
-  buf: Buffer,
-): { width: number; height: number } | null {
+function parseJpegDimensions(buf: Buffer): { width: number; height: number } | null {
   if (buf.length < 2 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
   let offset = 2;
   while (offset < buf.length - 1) {
     if (buf[offset] !== 0xff) break;
     const marker = buf[offset + 1];
     offset += 2;
-    // SOF markers: C0-CF except C4 (DHT) and CC (DAC)
-    if (
-      marker >= 0xc0 &&
-      marker <= 0xcf &&
-      marker !== 0xc4 &&
-      marker !== 0xc8 &&
-      marker !== 0xcc
-    ) {
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
       if (offset + 7 > buf.length) return null;
-      return {
-        height: readUint16BE(buf, offset + 1),
-        width: readUint16BE(buf, offset + 3),
-      };
+      return { height: readUint16BE(buf, offset + 1), width: readUint16BE(buf, offset + 3) };
     }
-    // Skip segment
     if (offset + 2 > buf.length) break;
     const segLen = readUint16BE(buf, offset);
     offset += segLen;
@@ -139,58 +114,23 @@ function parseJpegDimensions(
   return null;
 }
 
-function parseGifDimensions(
-  buf: Buffer,
-): { width: number; height: number } | null {
+function parseGifDimensions(buf: Buffer): { width: number; height: number } | null {
   if (buf.length < 10) return null;
-  if (
-    buf[0] !== 0x47 ||
-    buf[1] !== 0x49 ||
-    buf[2] !== 0x46 ||
-    buf[3] !== 0x38
-  )
-    return null;
-  return {
-    width: readUint16LE(buf, 6),
-    height: readUint16LE(buf, 8),
-  };
+  if (buf[0] !== 0x47 || buf[1] !== 0x49 || buf[2] !== 0x46 || buf[3] !== 0x38) return null;
+  return { width: readUint16LE(buf, 6), height: readUint16LE(buf, 8) };
 }
 
-function parseWebpDimensions(
-  buf: Buffer,
-): { width: number; height: number } | null {
-  // RIFF....WEBP
+function parseWebpDimensions(buf: Buffer): { width: number; height: number } | null {
   if (buf.length < 30) return null;
-  if (
-    buf[0] !== 0x52 ||
-    buf[1] !== 0x49 ||
-    buf[2] !== 0x46 ||
-    buf[3] !== 0x46
-  )
-    return null;
-  if (
-    buf[8] !== 0x57 ||
-    buf[9] !== 0x45 ||
-    buf[10] !== 0x42 ||
-    buf[11] !== 0x50
-  )
-    return null;
-  // VP8 chunk at offset 12
+  if (buf[0] !== 0x52 || buf[1] !== 0x49 || buf[2] !== 0x46 || buf[3] !== 0x46) return null;
+  if (buf[8] !== 0x57 || buf[9] !== 0x45 || buf[10] !== 0x42 || buf[11] !== 0x50) return null;
   const chunkId = buf.toString("ascii", 12, 16);
   if (chunkId === "VP8 " && buf.length >= 30) {
-    // Lossy WebP
-    return {
-      width: readUint16LE(buf, 26) & 0x3fff,
-      height: readUint16LE(buf, 28) & 0x3fff,
-    };
+    return { width: readUint16LE(buf, 26) & 0x3fff, height: readUint16LE(buf, 28) & 0x3fff };
   }
   if (chunkId === "VP8L" && buf.length >= 25) {
-    // Lossless WebP
     const bits = buf.readUInt32LE(21);
-    return {
-      width: (bits & 0x3fff) + 1,
-      height: ((bits >> 14) & 0x3fff) + 1,
-    };
+    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
   }
   return null;
 }
@@ -201,22 +141,16 @@ export const imageMetadataGetter: ImageMetadataGetter = async (
   try {
     const stat = fs.statSync(filePath);
     const size = stat.size;
-    // Read first 4KB for header parsing
     const fd = fs.openSync(filePath, "r");
     const headerBuf = Buffer.alloc(Math.min(4096, size));
     fs.readSync(fd, headerBuf, 0, headerBuf.length, 0);
     fs.closeSync(fd);
-
     const dims =
       parsePngDimensions(headerBuf) ??
       parseJpegDimensions(headerBuf) ??
       parseGifDimensions(headerBuf) ??
       parseWebpDimensions(headerBuf);
-
-    if (dims) {
-      return { width: dims.width, height: dims.height, size };
-    }
-    // Fallback: return size with placeholder dimensions
+    if (dims) return { width: dims.width, height: dims.height, size };
     return { width: 1, height: 1, size };
   } catch {
     return null;
@@ -234,9 +168,7 @@ function extensionFromUrl(url: string): string {
     const pathname = new URL(url).pathname;
     const ext = path.extname(pathname).toLowerCase();
     if (ext && ext.length < 8) return ext;
-  } catch {
-    // ignore
-  }
+  } catch { /* ignore */ }
   return ".bin";
 }
 
@@ -245,14 +177,11 @@ export async function downloadMediaToFile(url: string): Promise<string> {
   const ext = extensionFromUrl(url);
   const filename = `zalo-media-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
   const filePath = path.join(TEMP_DIR, filename);
-
   const resp = await fetch(url);
   if (!resp.ok || !resp.body) {
     throw new Error(`Failed to download media: ${resp.status} ${resp.statusText}`);
   }
-
   const ws = fs.createWriteStream(filePath);
-  // Node 18+ fetch body is a ReadableStream; convert to Node stream
   await pipeline(Readable.fromWeb(resp.body as any), ws);
   return filePath;
 }
@@ -262,9 +191,7 @@ export function cleanupTempFile(filePath: string): void {
     if (filePath.startsWith(TEMP_DIR) && fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
     }
-  } catch {
-    // best-effort cleanup
-  }
+  } catch { /* best-effort cleanup */ }
 }
 
 /* ------------------------------------------------------------------ */
@@ -288,34 +215,19 @@ function createZaloInstance(): Zalo {
   });
 }
 
-/**
- * Get the cached API instance for a profile (or null if not logged in).
- */
 export function getApi(profile: string): API | null {
   return apiInstances.get(profile)?.api ?? null;
 }
 
-/**
- * Get the cached own user ID for a profile.
- */
 export function getOwnId(profile: string): string | null {
   return apiInstances.get(profile)?.ownId ?? null;
 }
 
-/**
- * Attempt to login with stored credentials. Returns API if successful,
- * null if no stored credentials or login failed.
- */
-export async function loginWithStoredCredentials(
-  profile: string,
-): Promise<API | null> {
-  // If already have an active instance, return it
+export async function loginWithStoredCredentials(profile: string): Promise<API | null> {
   const existing = apiInstances.get(profile);
   if (existing) return existing.api;
-
   const creds = loadCredentials(profile);
   if (!creds) return null;
-
   try {
     const zalo = createZaloInstance();
     const api = await zalo.login(creds);
@@ -323,31 +235,20 @@ export async function loginWithStoredCredentials(
     apiInstances.set(profile, { api, profile, ownId });
     return api;
   } catch {
-    // Credentials might be expired/invalid
     return null;
   }
 }
 
-/**
- * Ensure we have a valid API instance. Tries stored credentials first.
- * Throws if not authenticated.
- */
 export async function ensureApi(profile: string): Promise<API> {
   const existing = apiInstances.get(profile);
   if (existing) return existing.api;
-
   const api = await loginWithStoredCredentials(profile);
   if (!api) {
-    throw new Error(
-      `Zalouser not authenticated (profile: ${profile}). Login required.`,
-    );
+    throw new Error(`Zalouser not authenticated (profile: ${profile}). Login required.`);
   }
   return api;
 }
 
-/**
- * Check if a profile is authenticated (has stored credentials and can login).
- */
 export async function isAuthenticated(profile: string): Promise<boolean> {
   if (apiInstances.has(profile)) return true;
   if (!hasStoredCredentials(profile)) return false;
@@ -359,20 +260,13 @@ export async function isAuthenticated(profile: string): Promise<boolean> {
   }
 }
 
-/**
- * Login via QR code. Returns the API instance.
- * The callback receives QR events for display.
- */
 export async function loginQR(
   profile: string,
   callback?: (event: LoginQRCallbackEvent) => unknown,
 ): Promise<API> {
-  // Close existing instance if any
   closeApi(profile);
-
   const zalo = createZaloInstance();
   const api = await zalo.loginQR(undefined, (event) => {
-    // On GotLoginInfo, save credentials
     if (event.type === LoginQRCallbackEventType.GotLoginInfo && event.data) {
       const creds: Credentials = {
         imei: event.data.imei,
@@ -383,15 +277,11 @@ export async function loginQR(
     }
     callback?.(event);
   });
-
   const ownId = api.getOwnId();
   apiInstances.set(profile, { api, profile, ownId });
   return api;
 }
 
-/**
- * Pending QR login state for gateway flows.
- */
 interface PendingQrLogin {
   promise: Promise<API>;
   qrDataUrl: string | null;
@@ -402,36 +292,18 @@ interface PendingQrLogin {
 
 const pendingQrLogins = new Map<string, PendingQrLogin>();
 
-/**
- * Start a QR login flow (for gateway). Returns the QR data URL when available.
- */
 export async function startQrLogin(
   profile: string,
   timeoutMs: number = 60000,
 ): Promise<{ qrDataUrl?: string; message: string }> {
-  // Close any previous pending
   pendingQrLogins.delete(profile);
   closeApi(profile);
-
   let qrResolve!: (url: string) => void;
   let qrReject!: (err: Error) => void;
-  const qrReady = new Promise<string>((res, rej) => {
-    qrResolve = res;
-    qrReject = rej;
-  });
-
-  const pending: PendingQrLogin = {
-    promise: null as any,
-    qrDataUrl: null,
-    qrReady,
-    completed: false,
-  };
-
+  const qrReady = new Promise<string>((res, rej) => { qrResolve = res; qrReject = rej; });
+  const pending: PendingQrLogin = { promise: null as any, qrDataUrl: null, qrReady, completed: false };
   pending.promise = loginQR(profile, (event) => {
-    if (
-      event.type === LoginQRCallbackEventType.QRCodeGenerated &&
-      event.data?.image
-    ) {
+    if (event.type === LoginQRCallbackEventType.QRCodeGenerated && event.data?.image) {
       const dataUrl = event.data.image.startsWith("data:")
         ? event.data.image
         : `data:image/png;base64,${event.data.image}`;
@@ -443,19 +315,8 @@ export async function startQrLogin(
       qrReject(new Error("QR code declined"));
     }
   });
-
-  pending.promise
-    .then(() => {
-      pending.completed = true;
-    })
-    .catch((err) => {
-      pending.error = String(err);
-      pending.completed = true;
-    });
-
+  pending.promise.then(() => { pending.completed = true; }).catch((err) => { pending.error = String(err); pending.completed = true; });
   pendingQrLogins.set(profile, pending);
-
-  // Wait for QR code or timeout
   try {
     const timer = new Promise<never>((_, rej) =>
       setTimeout(() => rej(new Error("Timeout waiting for QR code")), Math.min(timeoutMs, 30000)),
@@ -467,68 +328,43 @@ export async function startQrLogin(
   }
 }
 
-/**
- * Wait for a pending QR login to complete.
- */
 export async function waitQrLogin(
   profile: string,
   timeoutMs: number = 60000,
 ): Promise<{ connected: boolean; message: string }> {
-  // Check if already logged in
-  if (apiInstances.has(profile)) {
-    return { connected: true, message: "Already logged in" };
-  }
-
+  if (apiInstances.has(profile)) return { connected: true, message: "Already logged in" };
   const pending = pendingQrLogins.get(profile);
   if (!pending) {
-    // No pending login, try stored credentials
     const api = await loginWithStoredCredentials(profile);
     return api
       ? { connected: true, message: "Login successful" }
       : { connected: false, message: "No pending login session" };
   }
-
   if (pending.completed) {
     pendingQrLogins.delete(profile);
     return pending.error
       ? { connected: false, message: pending.error }
       : { connected: true, message: "Login successful" };
   }
-
   try {
-    const timer = new Promise<never>((_, rej) =>
-      setTimeout(() => rej(new Error("Timeout")), timeoutMs),
-    );
+    const timer = new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Timeout")), timeoutMs));
     await Promise.race([pending.promise, timer]);
     pendingQrLogins.delete(profile);
     return { connected: true, message: "Login successful" };
   } catch (err) {
-    return {
-      connected: false,
-      message: err instanceof Error ? err.message : "Login pending",
-    };
+    return { connected: false, message: err instanceof Error ? err.message : "Login pending" };
   }
 }
 
-/**
- * Logout: close API instance, delete stored credentials.
- */
 export function logout(profile: string): void {
   closeApi(profile);
   deleteCredentials(profile);
 }
 
-/**
- * Close a cached API instance (stops listener, etc).
- */
 export function closeApi(profile: string): void {
   const entry = apiInstances.get(profile);
   if (entry) {
-    try {
-      entry.api.listener.stop();
-    } catch {
-      // ignore
-    }
+    try { entry.api.listener.stop(); } catch { /* ignore */ }
     apiInstances.delete(profile);
   }
 }

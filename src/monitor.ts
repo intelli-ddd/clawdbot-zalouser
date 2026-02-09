@@ -1,20 +1,9 @@
-/**
- * Zalouser monitor – listens for incoming messages using zca-js listener.
- */
-
 import type { OpenClawConfig, MarkdownTableMode, RuntimeEnv } from "openclaw/plugin-sdk";
-import { mergeAllowlist, summarizeMapping } from "openclaw/plugin-sdk";
-import { sendMessageZalouser } from "./send.js";
-import type {
-  ResolvedZalouserAccount,
-  ZcaFriend,
-  ZcaGroup,
-  ZcaMessage,
-} from "./types.js";
+import { createReplyPrefixOptions, mergeAllowlist, summarizeMapping } from "openclaw/plugin-sdk";
+import type { ResolvedZalouserAccount, ZcaFriend, ZcaGroup, ZcaMessage } from "./types.js";
 import { getZalouserRuntime } from "./runtime.js";
-import { ensureApi, ThreadType } from "./zca.js";
-import type { API } from "zca-js";
-import type { Message, GroupMessage, UserMessage } from "zca-js";
+import { sendMessageZalouser } from "./send.js";
+import { ensureApi, ThreadType, type API } from "./zca.js";
 
 export type ZalouserMonitorOptions = {
   account: ResolvedZalouserAccount;
@@ -34,14 +23,13 @@ function normalizeZalouserEntry(entry: string): string {
   return entry.replace(/^(zalouser|zlu):/i, "").trim();
 }
 
-function buildNameIndex<T>(
-  items: T[],
-  nameFn: (item: T) => string | undefined,
-): Map<string, T[]> {
+function buildNameIndex<T>(items: T[], nameFn: (item: T) => string | undefined): Map<string, T[]> {
   const index = new Map<string, T[]>();
   for (const item of items) {
     const name = nameFn(item)?.trim().toLowerCase();
-    if (!name) continue;
+    if (!name) {
+      continue;
+    }
     const list = index.get(name) ?? [];
     list.push(item);
     index.set(name, list);
@@ -58,7 +46,9 @@ function logVerbose(core: ZalouserCoreRuntime, runtime: RuntimeEnv, message: str
 }
 
 function isSenderAllowed(senderId: string, allowFrom: string[]): boolean {
-  if (allowFrom.includes("*")) return true;
+  if (allowFrom.includes("*")) {
+    return true;
+  }
   const normalizedSenderId = senderId.toLowerCase();
   return allowFrom.some((entry) => {
     const normalized = entry.toLowerCase().replace(/^(zalouser|zlu):/i, "");
@@ -68,7 +58,9 @@ function isSenderAllowed(senderId: string, allowFrom: string[]): boolean {
 
 function normalizeGroupSlug(raw?: string | null): string {
   const trimmed = raw?.trim().toLowerCase() ?? "";
-  if (!trimmed) return "";
+  if (!trimmed) {
+    return "";
+  }
   return trimmed
     .replace(/^#/, "")
     .replace(/[^a-z0-9]+/g, "-")
@@ -82,7 +74,9 @@ function isGroupAllowed(params: {
 }): boolean {
   const groups = params.groups ?? {};
   const keys = Object.keys(groups);
-  if (keys.length === 0) return false;
+  if (keys.length === 0) {
+    return false;
+  }
   const candidates = [
     params.groupId,
     `group:${params.groupId}`,
@@ -91,45 +85,90 @@ function isGroupAllowed(params: {
   ].filter(Boolean);
   for (const candidate of candidates) {
     const entry = groups[candidate];
-    if (!entry) continue;
+    if (!entry) {
+      continue;
+    }
     return entry.allow !== false && entry.enabled !== false;
   }
   const wildcard = groups["*"];
-  if (wildcard) return wildcard.allow !== false && wildcard.enabled !== false;
+  if (wildcard) {
+    return wildcard.allow !== false && wildcard.enabled !== false;
+  }
   return false;
 }
 
 /**
- * Convert a zca-js Message event into the plugin's internal ZcaMessage format.
+ * Convert a zca-js message event into our internal ZcaMessage format.
  */
-function zcaJsMessageToZcaMessage(msg: Message): ZcaMessage | null {
-  const data = msg.data;
-  const content = typeof data.content === "string" ? data.content : "";
-  if (!content.trim()) return null;
+function toZcaMessage(event: any, ownId: string): ZcaMessage | null {
+  try {
+    const data = event?.data ?? event;
+    if (!data) return null;
 
-  const isGroup = msg.type === ThreadType.Group;
-  const threadId = msg.threadId;
-  const timestamp = data.ts ? Math.floor(Number(data.ts) / 1000) : Math.floor(Date.now() / 1000);
+    // Skip self-sent messages
+    const senderId = String(data.uidFrom ?? data.fromId ?? data.senderId ?? "");
+    if (senderId === ownId) return null;
 
-  // For group messages, fromId is the sender; for user messages, fromId is uidFrom
-  const fromId = data.uidFrom ?? "";
-  const senderName = data.dName ?? "";
+    const threadId = String(data.threadId ?? data.idTo ?? data.groupId ?? senderId ?? "");
+    if (!threadId) return null;
 
-  return {
-    threadId,
-    msgId: data.msgId ?? data.cliMsgId ?? undefined,
-    cliMsgId: data.cliMsgId ?? undefined,
-    type: isGroup ? 1 : 0,
-    content,
-    timestamp,
-    isSelf: msg.isSelf,
-    metadata: {
-      isGroup,
-      threadName: isGroup ? (data as any).idTo ?? threadId : undefined,
-      senderName,
-      fromId,
-    },
+    const content = data.body ?? data.content ?? data.text ?? "";
+    if (typeof content !== "string" || !content.trim()) return null;
+
+    const isGroup = Boolean(
+      data.isGroup ??
+      (data.idTo && data.idTo !== senderId && data.idTo !== ownId),
+    );
+
+    return {
+      threadId,
+      msgId: data.msgId ? String(data.msgId) : undefined,
+      cliMsgId: data.cliMsgId ? String(data.cliMsgId) : undefined,
+      type: data.type ?? 0,
+      content,
+      timestamp: data.timestamp ?? Math.floor(Date.now() / 1000),
+      metadata: {
+        isGroup,
+        threadName: data.threadName ?? data.groupName ?? undefined,
+        senderName: data.senderName ?? data.dName ?? undefined,
+        fromId: senderId || undefined,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function startZcaListener(
+  runtime: RuntimeEnv,
+  api: API,
+  ownId: string,
+  onMessage: (msg: ZcaMessage) => void,
+  onError: (err: Error) => void,
+  abortSignal: AbortSignal,
+): { stop: () => void } {
+  const listener = api.listener;
+
+  const messageHandler = (event: any) => {
+    const msg = toZcaMessage(event, ownId);
+    if (msg) {
+      onMessage(msg);
+    }
   };
+
+  listener.on("message", messageHandler);
+
+  listener.start();
+
+  const stop = () => {
+    try {
+      listener.stop();
+    } catch { /* ignore */ }
+  };
+
+  abortSignal.addEventListener("abort", stop, { once: true });
+
+  return { stop };
 }
 
 async function processMessage(
@@ -141,10 +180,9 @@ async function processMessage(
   statusSink?: (patch: { lastInboundAt?: number; lastOutboundAt?: number }) => void,
 ): Promise<void> {
   const { threadId, content, timestamp, metadata } = message;
-  if (!content?.trim()) return;
-
-  // Skip self messages
-  if (message.isSelf) return;
+  if (!content?.trim()) {
+    return;
+  }
 
   const isGroup = metadata?.isGroup ?? false;
   const senderId = metadata?.fromId ?? threadId;
@@ -172,10 +210,7 @@ async function processMessage(
   const dmPolicy = account.config.dmPolicy ?? "pairing";
   const configAllowFrom = (account.config.allowFrom ?? []).map((v) => String(v));
   const rawBody = content.trim();
-  const shouldComputeAuth = core.channel.commands.shouldComputeCommandAuthorized(
-    rawBody,
-    config,
-  );
+  const shouldComputeAuth = core.channel.commands.shouldComputeCommandAuthorized(rawBody, config);
   const storeAllowFrom =
     !isGroup && (dmPolicy !== "open" || shouldComputeAuth)
       ? await core.channel.pairing.readAllowFromStore("zalouser").catch(() => [])
@@ -186,7 +221,9 @@ async function processMessage(
   const commandAuthorized = shouldComputeAuth
     ? core.channel.commands.resolveCommandAuthorizedFromAuthorizers({
         useAccessGroups,
-        authorizers: [{ configured: effectiveAllowFrom.length > 0, allowed: senderAllowedForCommands }],
+        authorizers: [
+          { configured: effectiveAllowFrom.length > 0, allowed: senderAllowedForCommands },
+        ],
       })
     : undefined;
 
@@ -245,18 +282,23 @@ async function processMessage(
     core.channel.commands.isControlCommandMessage(rawBody, config) &&
     commandAuthorized !== true
   ) {
-    logVerbose(core, runtime, `zalouser: drop control command from unauthorized sender ${senderId}`);
+    logVerbose(
+      core,
+      runtime,
+      `zalouser: drop control command from unauthorized sender ${senderId}`,
+    );
     return;
   }
 
-  const peer = isGroup ? { kind: "group" as const, id: chatId } : { kind: "group" as const, id: senderId };
+  const peer = isGroup
+    ? { kind: "group" as const, id: chatId }
+    : { kind: "group" as const, id: senderId };
 
   const route = core.channel.routing.resolveAgentRoute({
     cfg: config,
     channel: "zalouser",
     accountId: account.accountId,
     peer: {
-      // Use "group" kind to avoid dmScope=main collapsing all DMs into the main session.
       kind: peer.kind,
       id: peer.id,
     },
@@ -309,10 +351,18 @@ async function processMessage(
     },
   });
 
+  const { onModelSelected, ...prefixOptions } = createReplyPrefixOptions({
+    cfg: config,
+    agentId: route.agentId,
+    channel: "zalouser",
+    accountId: account.accountId,
+  });
+
   await core.channel.reply.dispatchReplyWithBufferedBlockDispatcher({
     ctx: ctxPayload,
     cfg: config,
     dispatcherOptions: {
+      ...prefixOptions,
       deliver: async (payload) => {
         await deliverZalouserReply({
           payload: payload as { text?: string; mediaUrls?: string[]; mediaUrl?: string },
@@ -332,10 +382,11 @@ async function processMessage(
         });
       },
       onError: (err, info) => {
-        runtime.error(
-          `[${account.accountId}] Zalouser ${info.kind} reply failed: ${String(err)}`,
-        );
+        runtime.error(`[${account.accountId}] Zalouser ${info.kind} reply failed: ${String(err)}`);
       },
+    },
+    replyOptions: {
+      onModelSelected,
     },
   });
 }
@@ -402,39 +453,6 @@ async function deliverZalouserReply(params: {
   }
 }
 
-/**
- * Helper to get friends list via API (for allowlist resolution).
- */
-async function getFriendsList(api: API): Promise<ZcaFriend[]> {
-  const users = await api.getAllFriends();
-  return (Array.isArray(users) ? users : []).map((u) => ({
-    userId: String(u.userId),
-    displayName: u.displayName ?? u.zaloName ?? "",
-    avatar: u.avatar ?? undefined,
-    zaloName: u.zaloName ?? undefined,
-  }));
-}
-
-/**
- * Helper to get groups list via API (for allowlist resolution).
- */
-async function getGroupsList(api: API): Promise<ZcaGroup[]> {
-  const result = await api.getAllGroups();
-  const groupIds = Object.keys(result?.gridVerMap ?? {});
-  if (groupIds.length === 0) return [];
-
-  const info = await api.getGroupInfo(groupIds);
-  const groups: ZcaGroup[] = [];
-  for (const [gid, ginfo] of Object.entries(info?.gridInfoMap ?? {})) {
-    groups.push({
-      groupId: gid,
-      name: ginfo.name ?? "",
-      memberCount: ginfo.totalMember ?? ginfo.memberIds?.length,
-    });
-  }
-  return groups;
-}
-
 export async function monitorZalouserProvider(
   options: ZalouserMonitorOptions,
 ): Promise<ZalouserMonitorResult> {
@@ -443,21 +461,28 @@ export async function monitorZalouserProvider(
 
   const core = getZalouserRuntime();
   let stopped = false;
+  let listenerHandle: { stop: () => void } | null = null;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let resolveRunning: (() => void) | null = null;
-  let currentApi: API | null = null;
 
-  // Resolve allowFrom entries (names → IDs)
   try {
-    const api = await ensureApi(account.profile);
-    currentApi = api;
-
+    const profile = account.profile;
+    const api = await ensureApi(profile);
     const allowFromEntries = (account.config.allowFrom ?? [])
       .map((entry) => normalizeZalouserEntry(String(entry)))
       .filter((entry) => entry && entry !== "*");
 
     if (allowFromEntries.length > 0) {
       try {
-        const friends = await getFriendsList(api);
+        const rawFriends = await api.getAllFriends();
+        const friends: ZcaFriend[] = Array.isArray(rawFriends)
+          ? rawFriends.map((f: any) => ({
+              userId: String(f.userId ?? f.id ?? ""),
+              displayName: f.displayName ?? f.name ?? f.zaloName ?? "",
+              avatar: f.avatar ?? undefined,
+              zaloName: f.zaloName ?? undefined,
+            }))
+          : [];
         const byName = buildNameIndex(friends, (friend) => friend.displayName);
         const additions: string[] = [];
         const mapping: string[] = [];
@@ -472,7 +497,7 @@ export async function monitorZalouserProvider(
           const id = match?.userId ? String(match.userId) : undefined;
           if (id) {
             additions.push(id);
-            mapping.push(`${entry}→${id}`);
+            mapping.push(`${entry}\u2192${id}`);
           } else {
             unresolved.push(entry);
           }
@@ -491,12 +516,18 @@ export async function monitorZalouserProvider(
       }
     }
 
-    // Resolve group entries (names → IDs)
     const groupsConfig = account.config.groups ?? {};
     const groupKeys = Object.keys(groupsConfig).filter((key) => key !== "*");
     if (groupKeys.length > 0) {
       try {
-        const groups = await getGroupsList(api);
+        const rawGroups = await api.getAllGroups();
+        const groups: ZcaGroup[] = Array.isArray(rawGroups)
+          ? rawGroups.map((g: any) => ({
+              groupId: String(g.groupId ?? g.id ?? ""),
+              name: g.name ?? "",
+              memberCount: g.memberCount ?? undefined,
+            }))
+          : [];
         const byName = buildNameIndex(groups, (group) => group.name);
         const mapping: string[] = [];
         const unresolved: string[] = [];
@@ -504,16 +535,20 @@ export async function monitorZalouserProvider(
         for (const entry of groupKeys) {
           const cleaned = normalizeZalouserEntry(entry);
           if (/^\d+$/.test(cleaned)) {
-            if (!nextGroups[cleaned]) nextGroups[cleaned] = groupsConfig[entry];
-            mapping.push(`${entry}→${cleaned}`);
+            if (!nextGroups[cleaned]) {
+              nextGroups[cleaned] = groupsConfig[entry];
+            }
+            mapping.push(`${entry}\u2192${cleaned}`);
             continue;
           }
           const matches = byName.get(cleaned.toLowerCase()) ?? [];
           const match = matches[0];
           const id = match?.groupId ? String(match.groupId) : undefined;
           if (id) {
-            if (!nextGroups[id]) nextGroups[id] = groupsConfig[entry];
-            mapping.push(`${entry}→${id}`);
+            if (!nextGroups[id]) {
+              nextGroups[id] = groupsConfig[entry];
+            }
+            mapping.push(`${entry}\u2192${id}`);
           } else {
             unresolved.push(entry);
           }
@@ -536,12 +571,13 @@ export async function monitorZalouserProvider(
 
   const stop = () => {
     stopped = true;
-    if (currentApi) {
-      try {
-        currentApi.listener.stop();
-      } catch {
-        // ignore
-      }
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    if (listenerHandle) {
+      listenerHandle.stop();
+      listenerHandle = null;
     }
     resolveRunning?.();
   };
@@ -552,57 +588,42 @@ export async function monitorZalouserProvider(
       return;
     }
 
+    logVerbose(
+      core,
+      runtime,
+      `[${account.accountId}] starting zca-js listener (profile=${account.profile})`,
+    );
+
     try {
-      if (!currentApi) {
-        currentApi = await ensureApi(account.profile);
-      }
+      const api = await ensureApi(account.profile);
+      const ownId = api.getOwnId();
 
-      logVerbose(
-        core,
+      listenerHandle = startZcaListener(
         runtime,
-        `[${account.accountId}] starting zca-js listener (profile=${account.profile})`,
+        api,
+        ownId,
+        (msg) => {
+          logVerbose(core, runtime, `[${account.accountId}] inbound message`);
+          statusSink?.({ lastInboundAt: Date.now() });
+          processMessage(msg, account, config, core, runtime, statusSink).catch((err) => {
+            runtime.error(`[${account.accountId}] Failed to process message: ${String(err)}`);
+          });
+        },
+        (err) => {
+          runtime.error(`[${account.accountId}] zca-js listener error: ${String(err)}`);
+          if (!stopped && !abortSignal.aborted) {
+            logVerbose(core, runtime, `[${account.accountId}] restarting listener in 5s...`);
+            restartTimer = setTimeout(() => { startListener(); }, 5000);
+          } else {
+            resolveRunning?.();
+          }
+        },
+        abortSignal,
       );
-
-      currentApi.listener.on("message", (msg: Message) => {
-        if (stopped || abortSignal.aborted) return;
-        const zcaMsg = zcaJsMessageToZcaMessage(msg);
-        if (!zcaMsg) return;
-
-        logVerbose(core, runtime, `[${account.accountId}] inbound message`);
-        statusSink?.({ lastInboundAt: Date.now() });
-        processMessage(zcaMsg, account, config, core, runtime, statusSink).catch((err) => {
-          runtime.error(`[${account.accountId}] Failed to process message: ${String(err)}`);
-        });
-      });
-
-      currentApi.listener.on("error", (err: unknown) => {
-        runtime.error(`[${account.accountId}] zca-js listener error: ${String(err)}`);
-        if (!stopped && !abortSignal.aborted) {
-          logVerbose(core, runtime, `[${account.accountId}] restarting listener in 5s...`);
-          setTimeout(() => startListener(), 5000);
-        } else {
-          resolveRunning?.();
-        }
-      });
-
-      currentApi.listener.on("closed", (code: number, reason: string) => {
-        runtime.log(`[${account.accountId}] zca-js listener closed: code=${code} reason=${reason}`);
-        if (!stopped && !abortSignal.aborted) {
-          logVerbose(core, runtime, `[${account.accountId}] restarting listener in 5s...`);
-          currentApi = null; // Force re-login on restart
-          setTimeout(() => startListener(), 5000);
-        } else {
-          resolveRunning?.();
-        }
-      });
-
-      currentApi.listener.start({ retryOnClose: true });
     } catch (err) {
       runtime.error(`[${account.accountId}] Failed to start listener: ${String(err)}`);
       if (!stopped && !abortSignal.aborted) {
-        logVerbose(core, runtime, `[${account.accountId}] retrying listener in 5s...`);
-        currentApi = null;
-        setTimeout(() => startListener(), 5000);
+        restartTimer = setTimeout(() => { startListener(); }, 5000);
       } else {
         resolveRunning?.();
       }
@@ -612,13 +633,10 @@ export async function monitorZalouserProvider(
   // Create a promise that stays pending until abort or stop
   const runningPromise = new Promise<void>((resolve) => {
     resolveRunning = resolve;
-    abortSignal.addEventListener("abort", () => {
-      stop();
-      resolve();
-    }, { once: true });
+    abortSignal.addEventListener("abort", () => resolve(), { once: true });
   });
 
-  void startListener();
+  startListener();
 
   // Wait for the running promise to resolve (on abort/stop)
   await runningPromise;

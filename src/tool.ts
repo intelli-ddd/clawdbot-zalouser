@@ -1,12 +1,6 @@
-/**
- * Agent tool for Zalo Personal Account.
- * Actions: send, image, link, friends, groups, me, status
- */
-
 import { Type } from "@sinclair/typebox";
-
 import { ensureApi, isAuthenticated, ThreadType } from "./zca.js";
-import type { ZcaFriend, ZcaGroup, ZcaUserInfo } from "./types.js";
+import { sendMessageZalouser, sendImageZalouser, sendLinkZalouser } from "./send.js";
 
 const ACTIONS = ["send", "image", "link", "friends", "groups", "me", "status"] as const;
 
@@ -22,17 +16,18 @@ function stringEnum<T extends readonly string[]>(
 }
 
 // Tool schema - avoiding Type.Union per tool schema guardrails
-export const ZalouserToolSchema = Type.Object({
-  action: stringEnum(ACTIONS, { description: `Action to perform: ${ACTIONS.join(", ")}` }),
-  threadId: Type.Optional(
-    Type.String({ description: "Thread ID for messaging" }),
-  ),
-  message: Type.Optional(Type.String({ description: "Message text" })),
-  isGroup: Type.Optional(Type.Boolean({ description: "Is group chat" })),
-  profile: Type.Optional(Type.String({ description: "Profile name" })),
-  query: Type.Optional(Type.String({ description: "Search query" })),
-  url: Type.Optional(Type.String({ description: "URL for media/link" })),
-}, { additionalProperties: false });
+export const ZalouserToolSchema = Type.Object(
+  {
+    action: stringEnum(ACTIONS, { description: `Action to perform: ${ACTIONS.join(", ")}` }),
+    threadId: Type.Optional(Type.String({ description: "Thread ID for messaging" })),
+    message: Type.Optional(Type.String({ description: "Message text" })),
+    isGroup: Type.Optional(Type.Boolean({ description: "Is group chat" })),
+    profile: Type.Optional(Type.String({ description: "Profile name" })),
+    query: Type.Optional(Type.String({ description: "Search query" })),
+    url: Type.Optional(Type.String({ description: "URL for media/link" })),
+  },
+  { additionalProperties: false },
+);
 
 type ToolParams = {
   action: (typeof ACTIONS)[number];
@@ -56,63 +51,26 @@ function json(payload: unknown): ToolResult {
   };
 }
 
-function resolveProfile(profile?: string): string {
-  return profile || process.env.ZCA_PROFILE || "default";
-}
-
-async function getFriendsList(profile: string): Promise<ZcaFriend[]> {
-  const api = await ensureApi(profile);
-  const users = await api.getAllFriends();
-  return (Array.isArray(users) ? users : []).map((u) => ({
-    userId: String(u.userId),
-    displayName: u.displayName ?? u.zaloName ?? "",
-    avatar: u.avatar ?? undefined,
-    zaloName: u.zaloName ?? undefined,
-  }));
-}
-
-async function getGroupsList(profile: string): Promise<ZcaGroup[]> {
-  const api = await ensureApi(profile);
-  const result = await api.getAllGroups();
-  const groupIds = Object.keys(result?.gridVerMap ?? {});
-  if (groupIds.length === 0) return [];
-
-  // Batch fetch group info
-  const info = await api.getGroupInfo(groupIds);
-  const groups: ZcaGroup[] = [];
-  for (const [gid, ginfo] of Object.entries(info?.gridInfoMap ?? {})) {
-    groups.push({
-      groupId: gid,
-      name: ginfo.name ?? "",
-      memberCount: ginfo.totalMember ?? ginfo.memberIds?.length,
-    });
-  }
-  return groups;
-}
-
 export async function executeZalouserTool(
   _toolCallId: string,
   params: ToolParams,
 ): Promise<ToolResult> {
-  try {
-    const profile = resolveProfile(params.profile);
+  const profile = params.profile || "default";
 
+  try {
     switch (params.action) {
       case "send": {
         if (!params.threadId || !params.message) {
           throw new Error("threadId and message required for send action");
         }
-        const api = await ensureApi(profile);
-        const type = params.isGroup ? ThreadType.Group : ThreadType.User;
-        const result = await api.sendMessage(
-          params.message,
-          params.threadId,
-          type,
-        );
-        return json({
-          success: true,
-          messageId: result?.message?.msgId,
+        const result = await sendMessageZalouser(params.threadId, params.message, {
+          profile,
+          isGroup: params.isGroup,
         });
+        if (!result.ok) {
+          throw new Error(result.error || "Failed to send message");
+        }
+        return json({ success: true, messageId: result.messageId });
       }
 
       case "image": {
@@ -122,17 +80,11 @@ export async function executeZalouserTool(
         if (!params.url) {
           throw new Error("url required for image action");
         }
-        // Import send module to handle download + upload
-        const { sendMessageZalouser } = await import("./send.js");
-        const result = await sendMessageZalouser(
-          params.threadId,
-          params.message ?? "",
-          {
-            profile,
-            mediaUrl: params.url,
-            isGroup: params.isGroup,
-          },
-        );
+        const result = await sendImageZalouser(params.threadId, params.url, {
+          profile,
+          caption: params.message,
+          isGroup: params.isGroup,
+        });
         if (!result.ok) {
           throw new Error(result.error || "Failed to send image");
         }
@@ -143,24 +95,31 @@ export async function executeZalouserTool(
         if (!params.threadId || !params.url) {
           throw new Error("threadId and url required for link action");
         }
-        const api = await ensureApi(profile);
-        const type = params.isGroup ? ThreadType.Group : ThreadType.User;
-        const result = await api.sendLink(
-          { link: params.url, msg: params.message },
-          params.threadId,
-          type,
-        );
-        return json({ success: true, messageId: result?.msgId });
+        const result = await sendLinkZalouser(params.threadId, params.url, {
+          profile,
+          isGroup: params.isGroup,
+        });
+        if (!result.ok) {
+          throw new Error(result.error || "Failed to send link");
+        }
+        return json({ success: true, messageId: result.messageId });
       }
 
       case "friends": {
-        const friends = await getFriendsList(profile);
+        const api = await ensureApi(profile);
+        const rawFriends = await api.getAllFriends();
+        const friends = Array.isArray(rawFriends)
+          ? rawFriends.map((f: any) => ({
+              userId: String(f.userId ?? f.id ?? ""),
+              displayName: f.displayName ?? f.name ?? f.zaloName ?? "",
+              avatar: f.avatar ?? undefined,
+            }))
+          : [];
         if (params.query) {
           const q = params.query.toLowerCase();
           const filtered = friends.filter(
             (f) =>
-              f.displayName?.toLowerCase().includes(q) ||
-              f.zaloName?.toLowerCase().includes(q) ||
+              f.displayName.toLowerCase().includes(q) ||
               f.userId.includes(q),
           );
           return json(filtered);
@@ -169,35 +128,45 @@ export async function executeZalouserTool(
       }
 
       case "groups": {
-        const groups = await getGroupsList(profile);
+        const api = await ensureApi(profile);
+        const rawGroups = await api.getAllGroups();
+        const groups = Array.isArray(rawGroups)
+          ? rawGroups.map((g: any) => ({
+              groupId: String(g.groupId ?? g.id ?? ""),
+              name: g.name ?? "",
+              memberCount: g.memberCount ?? undefined,
+            }))
+          : [];
         return json(groups);
       }
 
       case "me": {
         const api = await ensureApi(profile);
         const info = await api.fetchAccountInfo();
-        const userInfo: ZcaUserInfo = {
-          userId: String(info.userId),
-          displayName: info.displayName ?? info.zaloName ?? "",
-          avatar: info.avatar ?? undefined,
-        };
-        return json(userInfo);
+        if (!info) {
+          throw new Error("Failed to get profile");
+        }
+        return json({
+          userId: String((info as any).id ?? api.getOwnId()),
+          displayName: (info as any).name ?? (info as any).displayName ?? "",
+          avatar: (info as any).avatar ?? undefined,
+        });
       }
 
       case "status": {
         const authenticated = await isAuthenticated(profile);
         return json({
           authenticated,
-          output: authenticated
-            ? "Zalo Personal account is authenticated"
-            : "Not authenticated – login required",
+          message: authenticated ? "Logged in" : "Not authenticated",
         });
       }
 
-      default:
+      default: {
+        params.action satisfies never;
         throw new Error(
-          `Unknown action: ${params.action}. Valid actions: send, image, link, friends, groups, me, status`,
+          `Unknown action: ${String(params.action)}. Valid actions: send, image, link, friends, groups, me, status`,
         );
+      }
     }
   } catch (err) {
     return json({

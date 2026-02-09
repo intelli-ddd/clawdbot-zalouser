@@ -1,9 +1,5 @@
-/**
- * Probe (health check) for a Zalouser account.
- */
-
-import { ensureApi } from "./zca.js";
 import type { ZcaUserInfo } from "./types.js";
+import { ensureApi } from "./zca.js";
 
 export interface ZalouserProbeResult {
   ok: boolean;
@@ -13,26 +9,33 @@ export interface ZalouserProbeResult {
 
 export async function probeZalouser(
   profile: string,
-  _timeoutMs?: number,
+  timeoutMs?: number,
 ): Promise<ZalouserProbeResult> {
   try {
     const api = await ensureApi(profile);
-    const info = await api.fetchAccountInfo();
-    if (!info?.userId) {
+    const timeoutPromise = timeoutMs
+      ? new Promise<never>((_, rej) =>
+          setTimeout(() => rej(new Error("Probe timeout")), timeoutMs),
+        )
+      : null;
+
+    const infoPromise = api.fetchAccountInfo();
+    const info = timeoutPromise
+      ? await Promise.race([infoPromise, timeoutPromise])
+      : await infoPromise;
+
+    if (!info) {
       return { ok: false, error: "Failed to fetch account info" };
     }
-    return {
-      ok: true,
-      user: {
-        userId: String(info.userId),
-        displayName: info.displayName ?? info.zaloName ?? "",
-        avatar: info.avatar ?? undefined,
-      },
+
+    const user: ZcaUserInfo = {
+      userId: String((info as any).id ?? api.getOwnId()),
+      displayName: (info as any).name ?? (info as any).displayName ?? "",
+      avatar: (info as any).avatar ?? undefined,
     };
+
+    return { ok: true, user };
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

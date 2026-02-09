@@ -1,8 +1,4 @@
-/**
- * Types for the zalouser plugin.
- * These types provide a stable interface layer between the plugin
- * and the zca-js library.
- */
+// zca-js library types (no CLI dependency)
 
 export type ZcaFriend = {
   userId: string;
@@ -24,7 +20,6 @@ export type ZcaMessage = {
   type: number;
   content: string;
   timestamp: number;
-  isSelf?: boolean;
   metadata?: {
     isGroup: boolean;
     threadName?: string;
@@ -46,8 +41,12 @@ export type ZalouserAccountConfig = {
   dmPolicy?: "pairing" | "allowlist" | "open" | "disabled";
   allowFrom?: Array<string | number>;
   groupPolicy?: "open" | "allowlist" | "disabled";
-  groups?: Record<string, { allow?: boolean; enabled?: boolean; tools?: { allow?: string[]; deny?: string[] } }>;
+  groups?: Record<
+    string,
+    { allow?: boolean; enabled?: boolean; tools?: { allow?: string[]; deny?: string[] } }
+  >;
   messagePrefix?: string;
+  responsePrefix?: string;
 };
 
 export type ZalouserConfig = {
@@ -58,8 +57,12 @@ export type ZalouserConfig = {
   dmPolicy?: "pairing" | "allowlist" | "open" | "disabled";
   allowFrom?: Array<string | number>;
   groupPolicy?: "open" | "allowlist" | "disabled";
-  groups?: Record<string, { allow?: boolean; enabled?: boolean; tools?: { allow?: string[]; deny?: string[] } }>;
+  groups?: Record<
+    string,
+    { allow?: boolean; enabled?: boolean; tools?: { allow?: string[]; deny?: string[] } }
+  >;
   messagePrefix?: string;
+  responsePrefix?: string;
   accounts?: Record<string, ZalouserAccountConfig>;
 };
 
